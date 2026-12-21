@@ -1,74 +1,75 @@
-const { Client, GatewayIntentBits, Events } = require('discord.js');
-const {
-  joinVoiceChannel,
-  getVoiceConnection,
-  entersState,
-  VoiceConnectionStatus,
-} = require('@discordjs/voice');
-const express = require('express');
+const { Client } = require('discord.js-selfbot-v13');
+const { joinVoiceChannel, VoiceConnectionStatus, entersState } = require('@discordjs/voice');
+const express = require("express");
 
+const client = new Client();
 const app = express();
-app.get('/', (req, res) => res.send('<h1>Bot 24H ON!</h1>'));
-app.listen(process.env.PORT || 2000, () => console.log('Server is running'));
 
-const { token, channel: CHANNEL_ID, guild: GUILD_ID } = process.env;
-if (!token || !CHANNEL_ID || !GUILD_ID) {
-  console.error('ناقص متغير من: token / channel / guild');
-  process.exit(1);
-}
-
-const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
+app.listen(process.env.PORT || 2000, () => {
+  console.log('Server is running');
 });
 
-let joining = false;
+app.get('/', (req, res) => {
+  res.send(`<center><h1>Bot 24H ON!</h1></center>`);
+});
+
+let voiceConnection = null;
+let isJoining = false;
 
 async function joinVoice() {
-  if (joining || !client.isReady()) return;
+  if (isJoining) return;
+  isJoining = true;
 
-  const current = getVoiceConnection(GUILD_ID);
-  if (current && current.state.status === VoiceConnectionStatus.Ready) return;
-
-  joining = true;
-  let connection;
   try {
-    const channel = await client.channels.fetch(CHANNEL_ID);
-    if (!channel?.isVoiceBased() || channel.guildId !== GUILD_ID) {
-      throw new Error('آيدي الروم غلط أو الروم ليس في هذا السيرفر');
+    const channel = await client.channels.fetch(process.env.channel);
+    if (!channel) {
+      isJoining = false;
+      return;
     }
 
-    current?.destroy();
-    connection = joinVoiceChannel({
+    // إذا الاتصال موجود وشغال → ما نسوي أي شيء
+    if (voiceConnection && 
+        voiceConnection.state.status !== VoiceConnectionStatus.Destroyed) {
+      isJoining = false;
+      return;
+    }
+
+    // نمسح الاتصال القديم فقط إذا كان مدمر
+    if (voiceConnection) {
+      try { voiceConnection.destroy(); } catch {}
+      voiceConnection = null;
+    }
+
+    voiceConnection = joinVoiceChannel({
       channelId: channel.id,
-      guildId: channel.guildId,
-      adapterCreator: channel.guild.voiceAdapterCreator,
-      selfDeaf: true,
-      selfMute: true,
+      guildId: process.env.guild,
+      selfMute: false,
+      selfDeaf: false,
+      adapterCreator: channel.guild.voiceAdapterCreator
     });
-    connection.on('error', (e) => console.log('[Voice Error]', e.message));
 
-    await entersState(connection, VoiceConnectionStatus.Ready, 30_000);
-    console.log('[Voice] دخل الروم بنجاح');
-  } catch (e) {
-    console.log('[Voice] فشل الدخول:', e.message);
-    if (connection && connection.state.status !== VoiceConnectionStatus.Destroyed) {
-      connection.destroy();
-    }
-  } finally {
-    joining = false;
+    await entersState(voiceConnection, VoiceConnectionStatus.Ready, 15_000);
+    console.log(`[${new Date().toLocaleTimeString()}] دخل الروم بنجاح`);
+
+  } catch (error) {
+    console.log('خطأ:', error.message);
+    voiceConnection = null;
   }
+
+  isJoining = false;
 }
 
-client.once(Events.ClientReady, () => {
-  console.log(`Logged in as ${client.user.tag}`);
+// يتحقق كل ثانية بدون ما يأثر على الاتصال
+setInterval(() => {
+  // فقط إذا مافي اتصال أو الاتصال مدمر → يعيد الدخول
+  if (!voiceConnection || voiceConnection.state.status === VoiceConnectionStatus.Destroyed) {
+    joinVoice();
+  }
+}, 1000); // كل ثانية
+
+client.on('ready', () => {
+  console.log(`${client.user.username} is ready!`);
   joinVoice();
-  setInterval(joinVoice, 15_000); // يعيد الدخول إذا انقطع
 });
 
-client.on(Events.Error, (e) => console.log('[Client Error]', e.message));
-
-console.log('Logging in...');
-client.login(token).catch((e) => {
-  console.error('فشل تسجيل الدخول:', e.message);
-  process.exit(1);
-});
+client.login(process.env.token);
