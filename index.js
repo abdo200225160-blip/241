@@ -3,134 +3,142 @@ const { joinVoiceChannel, VoiceConnectionStatus, entersState } = require('@disco
 const express = require("express");
 
 const client = new Client({
-  checkUpdate: false,
-  autoRedeemNitro: false,
-  captchaService: null
+  checkUpdate: false
 });
 
 const app = express();
-
-// Keep-alive (مهم لمنصات مثل Render / Railway / Replit)
 app.listen(process.env.PORT || 2000, () => {
-  console.log('Server is running on port', process.env.PORT || 2000);
+  console.log("Server running");
+});
+app.get("/", (req, res) => {
+  res.send("<h1>24H Voice Online</h1>");
 });
 
-app.get('/', (req, res) => {
-  res.send(`<center><h1>24H Voice Online</h1><p>${new Date().toLocaleString()}</p></center>`);
-});
-
-// ========== المتغيرات ==========
 const TOKEN = process.env.token;
 const CHANNEL_ID = process.env.channel;
 const GUILD_ID = process.env.guild;
 
+console.log("===== Checking ENV =====");
+console.log("Token exists:", !!TOKEN);
+console.log("Channel ID:", CHANNEL_ID);
+console.log("Guild ID:", GUILD_ID);
+
 if (!TOKEN || !CHANNEL_ID || !GUILD_ID) {
-  console.error('❌ تأكد من وجود المتغيرات: token + channel + guild');
+  console.error("❌ واحد من المتغيرات ناقص (token / channel / guild)");
   process.exit(1);
 }
 
-// ========== حالة الاتصال ==========
 let voiceConnection = null;
 let isJoining = false;
-let reconnectAttempts = 0;
-const MAX_RECONNECT_DELAY = 60000; // أقصى تأخير 60 ثانية
 
-function getReconnectDelay() {
-  // تأخير تدريجي: 5 ث → 10 ث → 20 ث → ... لحد 60 ث
-  const delay = Math.min(5000 * Math.pow(2, reconnectAttempts), MAX_RECONNECT_DELAY);
-  return delay;
-}
-
-async function joinVoice(force = false) {
-  if (isJoining) return;
+async function joinVoice() {
+  if (isJoining) {
+    console.log("⏳ جاري محاولة دخول سابقة، ننتظر...");
+    return;
+  }
   isJoining = true;
 
   try {
-    // إذا الاتصال موجود وشغال وما نبغى نجبره
-    if (!force && voiceConnection && 
-        voiceConnection.state.status !== VoiceConnectionStatus.Destroyed &&
-        voiceConnection.state.status !== VoiceConnectionStatus.Disconnected) {
+    console.log("🔍 جاري جلب الروم...");
+
+    // نجلب الروم
+    const channel = await client.channels.fetch(CHANNEL_ID).catch(err => {
+      console.log("❌ فشل جلب الروم:", err.message);
+      return null;
+    });
+
+    if (!channel) {
+      console.log("❌ الروم غير موجود أو الآيدي غلط");
       isJoining = false;
       return;
     }
 
-    // تدمير الاتصال القديم بأمان
+    console.log("✅ الروم موجود:", channel.name);
+    console.log("نوع الروم:", channel.type);
+
+    // نوع الروم الصوتي = 2
+    if (channel.type !== 2 && channel.type !== "GUILD_VOICE") {
+      console.log("❌ هذا مو روم صوتي! نوعه:", channel.type);
+      isJoining = false;
+      return;
+    }
+
+    // نتأكد من الجيلد
+    const guild = channel.guild || await client.guilds.fetch(GUILD_ID).catch(() => null);
+    if (!guild) {
+      console.log("❌ السيرفر غير موجود أو الحساب مو موجود فيه");
+      isJoining = false;
+      return;
+    }
+
+    console.log("✅ السيرفر:", guild.name);
+
+    // ندمر الاتصال القديم لو موجود
     if (voiceConnection) {
       try {
-        voiceConnection.removeAllListeners();
         voiceConnection.destroy();
-      } catch (e) {}
+      } catch {}
       voiceConnection = null;
     }
 
-    const channel = await client.channels.fetch(CHANNEL_ID).catch(() => null);
-    if (!channel || channel.type !== 'GUILD_VOICE' && channel.type !== 2) {
-      console.log('❌ الروم غير موجود أو مو روم صوتي');
-      isJoining = false;
-      scheduleReconnect();
-      return;
-    }
-
-    console.log(`[${new Date().toLocaleTimeString()}] جاري الدخول للروم...`);
+    console.log("🎙️ جاري الدخول للروم...");
 
     voiceConnection = joinVoiceChannel({
-      channelId: channel.id,
+      channelId: CHANNEL_ID,
       guildId: GUILD_ID,
-      selfMute: true,      // أفضل للاستقرار (Mute)
-      selfDeaf: true,      // أفضل للاستقرار (Deaf)
-      adapterCreator: channel.guild.voiceAdapterCreator,
-      group: client.user.id  // مهم للـ selfbot
+      adapterCreator: guild.voiceAdapterCreator,
+      selfDeaf: true,
+      selfMute: true
     });
 
-    // استماع لحالات الاتصال
-    voiceConnection.on('stateChange', (oldState, newState) => {
-      console.log(`[Voice] ${oldState.status} → ${newState.status}`);
-
-      if (newState.status === VoiceConnectionStatus.Disconnected) {
-        console.log('⚠️ انقطع الاتصال الصوتي');
-        try {
-          voiceConnection.destroy();
-        } catch {}
-        voiceConnection = null;
-        scheduleReconnect();
-      }
-
-      if (newState.status === VoiceConnectionStatus.Destroyed) {
-        voiceConnection = null;
-        scheduleReconnect();
-      }
+    // نتابع حالة الاتصال
+    voiceConnection.on("stateChange", (oldState, newState) => {
+      console.log(`🔄 Voice State: ${oldState.status} → ${newState.status}`);
     });
 
-    voiceConnection.on('error', (error) => {
-      console.log('خطأ في الاتصال الصوتي:', error.message);
+    voiceConnection.on("error", (error) => {
+      console.log("❌ خطأ في الاتصال الصوتي:", error.message);
     });
 
-    // انتظار حتى يصبح Ready
-    await entersState(voiceConnection, VoiceConnectionStatus.Ready, 20_000);
-    
-    console.log(`✅ [${new Date().toLocaleTimeString()}] دخل الروم بنجاح`);
-    reconnectAttempts = 0; // إعادة تعيين المحاولات بعد نجاح
+    // ننتظر لين يصير Ready
+    await entersState(voiceConnection, VoiceConnectionStatus.Ready, 20000);
+
+    console.log("✅✅ دخل الروم بنجاح!");
 
   } catch (error) {
-    console.log('❌ فشل الدخول:', error.message);
+    console.log("❌ فشل الدخول للروم:");
+    console.log(error);
     voiceConnection = null;
-    scheduleReconnect();
   }
 
   isJoining = false;
 }
 
-function scheduleReconnect() {
-  if (isJoining) return;
+client.on("ready", async () => {
+  console.log("=================================");
+  console.log(`✅ مسجل دخول: ${client.user.tag}`);
+  console.log(`🆔 User ID: ${client.user.id}`);
+  console.log("=================================");
 
-  reconnectAttempts++;
-  const delay = getReconnectDelay();
-  
-  console.log(`🔄 إعادة المحاولة بعد ${delay / 1000} ثانية (محاولة ${reconnectAttempts})`);
-  
+  // ننتظر شوية عشان الكاش يتحمل
   setTimeout(() => {
-    joinVoice(true);
-  }, delay);
-}
+    joinVoice();
+  }, 5000);
+});
 
-// 
+client.on("error", (err) => {
+  console.log("Client Error:", err.message);
+});
+
+// إعادة محاولة كل دقيقة لو مو داخل
+setInterval(() => {
+  if (!voiceConnection || voiceConnection.state.status === VoiceConnectionStatus.Destroyed) {
+    console.log("🔁 إعادة محاولة الدخول...");
+    joinVoice();
+  }
+}, 60000);
+
+client.login(TOKEN).catch(err => {
+  console.error("❌ فشل تسجيل الدخول بالتوكين:");
+  console.error(err.message);
+});
