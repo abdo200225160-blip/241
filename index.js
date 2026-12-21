@@ -1,70 +1,75 @@
-const { Client, GatewayIntentBits } = require('discord.js');
-const { joinVoiceChannel, VoiceConnectionStatus, entersState, getVoiceConnection } = require('@discordjs/voice');
-const express = require('express');
+const { Client } = require('discord.js-selfbot-v13');
+const { joinVoiceChannel, VoiceConnectionStatus, entersState } = require('@discordjs/voice');
+const express = require("express");
 
-const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates]
-});
-
+const client = new Client();
 const app = express();
-const PORT = process.env.PORT || 2000;
+
+app.listen(process.env.PORT || 2000, () => {
+  console.log('Server is running');
+});
 
 app.get('/', (req, res) => {
-  res.send(`<h1>24H Voice Online</h1><p>${new Date().toLocaleString()}</p>`);
+  res.send(`<center><h1>Bot 24H ON!</h1></center>`);
 });
 
-app.listen(PORT, () => console.log(`[Server] Running on port ${PORT}`));
-
-const TOKEN = process.env.token;
-const CHANNEL_ID = process.env.channel;
-const GUILD_ID = process.env.guild;
-
-if (!TOKEN || !CHANNEL_ID || !GUILD_ID) {
-  console.error('Error: Missing environment variables');
-  process.exit(1);
-}
-
+let voiceConnection = null;
 let isJoining = false;
 
 async function joinVoice() {
   if (isJoining) return;
   isJoining = true;
+
   try {
-    const guild = client.guilds.cache.get(GUILD_ID);
-    if (!guild) throw new Error('Guild not found');
+    const channel = await client.channels.fetch(process.env.channel);
+    if (!channel) {
+      isJoining = false;
+      return;
+    }
 
-    const existing = getVoiceConnection(GUILD_ID);
-    if (existing) existing.destroy();
+    // إذا الاتصال موجود وشغال → ما نسوي أي شيء
+    if (voiceConnection && 
+        voiceConnection.state.status !== VoiceConnectionStatus.Destroyed) {
+      isJoining = false;
+      return;
+    }
 
-    const connection = joinVoiceChannel({
-      channelId: CHANNEL_ID,
-      guildId: GUILD_ID,
-      adapterCreator: guild.voiceAdapterCreator,
-      selfDeaf: true,
-      selfMute: true
+    // نمسح الاتصال القديم فقط إذا كان مدمر
+    if (voiceConnection) {
+      try { voiceConnection.destroy(); } catch {}
+      voiceConnection = null;
+    }
+
+    voiceConnection = joinVoiceChannel({
+      channelId: channel.id,
+      guildId: process.env.guild,
+      selfMute: false,
+      selfDeaf: false,
+      adapterCreator: channel.guild.voiceAdapterCreator
     });
 
-    await entersState(connection, VoiceConnectionStatus.Ready, 25000);
-    console.log('[Success] In voice channel');
+    await entersState(voiceConnection, VoiceConnectionStatus.Ready, 15_000);
+    console.log(`[${new Date().toLocaleTimeString()}] دخل الروم بنجاح`);
 
-    connection.on('stateChange', (o, n) => {
-      if (n.status === VoiceConnectionStatus.Disconnected) joinVoice();
-    });
-    connection.on('error', (e) => console.log('[Voice Error] ' + e.message));
-  } catch (e) {
-    console.log('[Error] ' + e.message);
-    setTimeout(() => { isJoining = false; joinVoice(); }, 20000);
-    return;
+  } catch (error) {
+    console.log('خطأ:', error.message);
+    voiceConnection = null;
   }
+
   isJoining = false;
 }
 
-client.once('ready', () => {
-  console.log('Logged in as: ' + client.user.tag);
-  setTimeout(joinVoice, 4000);
+// يتحقق كل ثانية بدون ما يأثر على الاتصال
+setInterval(() => {
+  // فقط إذا مافي اتصال أو الاتصال مدمر → يعيد الدخول
+  if (!voiceConnection || voiceConnection.state.status === VoiceConnectionStatus.Destroyed) {
+    joinVoice();
+  }
+}, 1000); // كل ثانية
+
+client.on('ready', () => {
+  console.log(`${client.user.username} is ready!`);
+  joinVoice();
 });
 
-client.login(TOKEN).catch((err) => {
-  console.error('Login failed: ' + err.message);
-  process.exit(1);
-});
+client.login(process.env.token);
